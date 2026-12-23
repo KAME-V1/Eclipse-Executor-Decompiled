@@ -1,0 +1,557 @@
+#include "stubs.h"
+
+#include "executor_library.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <string>
+#include <string_view>
+#include <unordered_set>
+
+namespace r744 {
+
+struct Registrar {
+    const char* name;
+    std::uintptr_t addr;
+    std::size_t size;
+    const char* group;
+    const char* installs;
+};
+
+inline constexpr Registrar kRegistrars[] = {
+    {"engine_core::install_library",       0x43ebf0,  912, "executor/env_library.cpp",
+     "getgenv, getrenv, identifyexecutor, getexecutorname, loadstring (resumable)"},
+    {"compat::register_function",          0x462b44,  720, "executor/env_library.cpp",
+     "mechanism 1 (above); 337 BL + 9 tail-B sites"},
+    {"compat::install",                    0x462e14, 1872, "executor/env_library.cpp",
+     "calls the register_*_library chain below + own globals (filtergc, "
+     "get/setfpscap, replicatesignal, cansignalreplicate, gethui, "
+     "getconnections, firesignal, fireclickdetector, fireproximityprompt, "
+     "firetouchinterest, getfunctionbytecode, disassemble, dumpbytecode, "
+     "runbytecode)"},
+    {"install_compat_library",             0x4d258c, 1104, "executor/env_library.cpp",
+     "compat::install + register_input_library + register_console_library; "
+     "clipboard/signal/saveinstance/teleport/messagebox/dialogs surface"},
+    {"register_bit_library",               0x486ed4,  884, "executor/env_library.cpp",
+     "bit{16}: badd bsub bmul bdiv band bor bxor bnot bswap rol ror lshift "
+     "rshift arshift tobit tohex"},
+    {"register_base64_library",            0x48ac6c, 1092, "executor/crypt.cpp",
+     "base64 table + globals base64encode/base64decode (+_ spellings); "
+     "same table later referenced as crypt.base64"},
+    {"register_crypt_library",             0x4ad5ec,  892, "executor/crypt.cpp",
+     "into existing crypt table: hash hmac generatebytes random generatekey "
+     "encrypt decrypt lz4compress lz4decompress; lz4 pair also global; "
+     "getfunctionhash global"},
+    {"register_metatable_library",         0x48bc64,  448, "executor/reflection_instance.cpp",
+     "getrawmetatable setrawmetatable setreadonly isreadonly make_readonly "
+     "make_writable iswritable (+spellings) hookmetamethod "
+     "getnamecallmethod; tail-B setnamecallmethod"},
+    {"register_closure_library",           0x498888,  624, "executor/closures_hooks.cpp",
+     "newcclosure newlclosure islclosure iscclosure clonefunction "
+     "isexecutorclosure/checkclosure (+aliases) isnewcclosure "
+     "replaceclosure/hookfunction restorefunction gethook isfunctionhooked "
+     "hookproto restoreproto isprotohooked; tail-B getfenv"},
+    {"register_filesystem_library",        0x4a46cc,  680, "executor/env_library.cpp",
+     "readfile writefile appendfile isfile isfolder makefolder delfile "
+     "delfolder listfiles loadfile; resumable getcustomasset, dofile"},
+    {"register_service_library",           0x4a86b8, 1772, "executor/env_library.cpp",
+     "resumable request/http_request/HttpGet/httpget/HttpPost, http table, "
+     "read/write/append/loadfileasync"},
+    {"register_websocket_library",         0x50b458,  944, "executor/websocket.cpp",
+     "WebSocket{connect, Connect} (resumable), websocket alias"},
+    {"register_signal_library",            0x51e174, 1532, "executor/signals.cpp",
+     "Signal{new} + Volt/Psm/Real/supQ Signal aliases; SignalObject methods"},
+    {"register_regex_library",             0x4b12c0,  504, "executor/crypt.cpp",
+     "Regex{new, Escape}; RegexObject Match/MatchMany/Replace (PCRE2)"},
+    {"register_introspection_library",     0x4b3c40,  464, "executor/debug.cpp",
+     "getreg/getregistry getexecutorversion get_process_identifier getthreads "
+     "getallthreads comparefunctions getmetafield hasmetafield hasmetatable "
+     "checkcaller isexecutorthread (+aliases); tail-B gettenv"},
+    {"register_debug_library",             0x4b6578, 3016, "executor/debug.cpp",
+     "debug{18} + global subset + setname, getgc"},
+    {"register_identity_library",          0x4c6750,  284, "executor/env_library.cpp",
+     "gethwid/get_hwid, getthreadidentity/getidentity/getthreadcontext/"
+     "get_thread_identity, setthreadidentity/setidentity/setthreadcontext"},
+    {"register_instance_library",          0x4a09a8,  996, "executor/reflection_instance.cpp",
+     "cache table (+supQ/supq aliases), cloneref/clonereference "
+     "compareinstances getinstancecache getinstances getnilinstances "
+     "getscripts getmodules (+_ spellings)"},
+    {"register_script_library",            0x46373c,  356, "executor/env_library.cpp",
+     "getcallingscript getscriptfromthread getscriptthread getsenv/getmenv "
+     "getloadedmodules getrunningscripts getscriptbytecode/dumpstring "
+     "getscriptclosure/getscriptfunction; tail-B getscripthash"},
+    {"register_reflection_library",        0x56e358,  688, "executor/reflection_instance.cpp",
+     "get/set hidden property, gethiddenproperties, getproperties, "
+     "is/set scriptable, get/set callback value/member (+spellings); "
+     "tail-B __getrendersteppedlist"},
+    {"install_engine_helpers",             0x46fdc4, 2500, "hooks-pipeline/engine.cpp",
+     "__index/__namecall/__newindex member-hook bridges (not script globals)"},
+    {"register_input_library",             0x4d2e5c,  464, "executor/env_library.cpp",
+     "keypress keyrelease keyclick/keytap mouse1/2 press/release/click "
+     "mousemoveabs mousemoverel mousescroll isrbxactive iswindowactive; "
+     "tail-B isgameactive"},
+    {"register_console_library",           0x4d8cf4,  600, "executor/env_library.cpp",
+     "rconsoleprint/info/warn/err/clear/name/hide/show/create/destroy; "
+     "resumable rconsoleinput"},
+    {"install_drawing_library",            0x4c8908, 1964, "executor/drawing.cpp",
+     "Drawing{new, clear, Fonts{...}}, cleardrawcache, getrenderproperty, "
+     "setrenderproperty, isrenderobj; DrawingObject metatable"},
+    {"install_actor_api",                  0x4fadbc,  520, "actors/actors.cpp",
+     "run_on_actor run_on_thread create_comm_channel get_comm_channel "
+     "(+no-underscore aliases), then the three actor_api registrars below"},
+    {"actor_api::register_sync_api",       0x506ab4,  788, "actors/actors.cpp",
+     "run_on_actor_sync, getactorloadedmodules (both resumable)"},
+    {"actor_api::register_state_api",      0x4fc370,  904, "actors/actors.cpp",
+     "getactors getdeletedactors getactorthreads getgamestate getluastate "
+     "getactorstates get_current_actor, Actor.new/ActorProxy"},
+    {"actor_api::register_script_api",     0x507ab0, 2324, "actors/actors.cpp",
+     "getactorscripts getactorrunningscripts isparallel getsenv "
+     "getscriptbytecode getscriptclosure getscripthash; resumable "
+     "getactorenv/get_actor_env; tail register_comm_channel"},
+    {"actor_api::install_created_signal",  0x4fc244,  300, "actors/actors.cpp",
+     "actor-created signal plumbing (no script global decoded)"},
+    {"actor_api::register_job_environment",0x5401e8,  924, "actors/actors.cpp",
+     "per-actor job env: getgenv/getrenv/loadstring/isparallel/"
+     "get_current_actor variants (actorenv.* in kFunctions)"},
+    {"install_native_dialogs",             0x55f518,  772, "hooks-pipeline/script_pipeline.cpp",
+     "resumable openfiledialog openfilesdialog openfolderdialog "
+     "savefiledialog (ui_request continuation)"},
+    {"install_require_wrapper",            0x440864, 1360, "hooks-pipeline/script_pipeline.cpp",
+     "resumable global `require` replacement @0x440db4"},
+};
+
+struct FunctionEntry {
+    const char* category;
+    const char* qualified_name;
+    std::uintptr_t callback;
+    const char* registrar;
+};
+
+inline constexpr FunctionEntry kFunctions[] = {
+
+    {"actors", "Actor.new(?)", 0x4ff9d0, "r744::actor_api::register_state_api"},
+    {"actors", "actorenv.get_current_actor", 0, "actor_api::register_job_environment"},
+    {"actors", "actorenv.getgenv", 0x540584, "r744::actor_api::register_job_environment"},
+    {"actors", "actorenv.getrenv", 0x540584, "r744::actor_api::register_job_environment"},
+    {"actors", "actorenv.isparallel", 0, "actor_api::register_job_environment"},
+    {"actors", "actorenv.loadstring", 0x5407a0, "r744::actor_api::register_job_environment"},
+    {"actors", "ActorProxy.Execute", 0x4fe55c, "r744::actor_api::"},
+    {"actors", "ActorProxy.GetActors", 0x4fe448, "r744::actor_api::"},
+    {"actors", "CommChannel.Connect", 0x5049b8, "r744::actor_signal::push_new"},
+    {"actors", "CommChannel.Disconnect", 0x50656c, "r744::actor_signal::"},
+    {"actors", "CommChannel.Once", 0x504ad4, "r744::actor_signal::push_new"},
+    {"actors", "CommChannel.Wait", 0x504bf0, "r744::actor_signal::push_new"},
+    {"actors", "create_comm_channel", 0x50a1f4, "r744::install_actor_api"},
+    {"actors", "createcommchannel", 0x50a1f4, "r744::install_actor_api"},
+    {"actors", "get_actor_env", 0x508dfc, "r744::actor_api::register_script_api"},
+    {"actors", "get_actor_running_scripts", 0x509368, "r744::actor_api::register_script_api"},
+    {"actors", "get_actor_scripts", 0x509250, "r744::actor_api::register_script_api"},
+    {"actors", "get_actor_states", 0x4ff8bc, "r744::actor_api::register_state_api"},
+    {"actors", "get_actor_threads", 0x4ff57c, "r744::actor_api::register_state_api"},
+    {"actors", "get_actors", 0x4ff354, "r744::actor_api::register_state_api"},
+    {"actors", "get_comm_channel", 0x50a30c, "r744::install_actor_api"},
+    {"actors", "get_deleted_actors", 0x4ff468, "r744::actor_api::register_state_api"},
+    {"actors", "get_game_state", 0x4ff690, "r744::actor_api::register_state_api"},
+    {"actors", "get_lua_state", 0x4ff7a4, "r744::actor_api::register_state_api"},
+    {"actors", "getactorenv", 0x508dfc, "r744::actor_api::register_script_api"},
+    {"actors", "getactorloadedmodules", 0x506ee0, "r744::actor_api::register_sync_api"},
+    {"actors", "getactorrunningscripts", 0x509368, "r744::actor_api::register_script_api"},
+    {"actors", "getactors", 0x4ff354, "r744::actor_api::register_state_api"},
+    {"actors", "getactorscripts", 0x509250, "r744::actor_api::register_script_api"},
+    {"actors", "getactorstates", 0x4ff8bc, "r744::actor_api::register_state_api"},
+    {"actors", "getactorthreads", 0x4ff57c, "r744::actor_api::register_state_api"},
+    {"actors", "getcommchannel", 0x50a30c, "r744::install_actor_api"},
+    {"actors", "getdeletedactors", 0x4ff468, "r744::actor_api::register_state_api"},
+    {"actors", "getgamestate", 0x4ff690, "r744::actor_api::register_state_api"},
+    {"actors", "getluastate", 0x4ff7a4, "r744::actor_api::register_state_api"},
+    {"actors", "getscripthash", 0x4642b0, "r744::actor_api::register_script_api"},
+    {"actors", "is_parallel", 0x509480, "r744::actor_api::register_script_api"},
+    {"actors", "isparallel", 0x509480, "r744::actor_api::register_script_api"},
+    {"actors", "register_comm_channel", 0x50a420, "tail-B register_function"},
+    {"actors", "run_on_actor", 0x501004, "r744::install_actor_api"},
+    {"actors", "run_on_actor_sync", 0x506dc8, "r744::actor_api::register_sync_api"},
+    {"actors", "run_on_thread", 0x50111c, "r744::install_actor_api"},
+    {"actors", "runonactor", 0x501004, "r744::install_actor_api"},
+    {"actors", "runonthread", 0x50111c, "r744::install_actor_api"},
+
+    {"bit", "bit.arshift", 0x488068, "r744::register_bit_library"},
+    {"bit", "bit.badd", 0x487248, "r744::register_bit_library"},
+    {"bit", "bit.band", 0x48769c, "r744::register_bit_library"},
+    {"bit", "bit.bdiv", 0x487584, "r744::register_bit_library"},
+    {"bit", "bit.bmul", 0x487470, "r744::register_bit_library"},
+    {"bit", "bit.bnot", 0x4879d8, "r744::register_bit_library"},
+    {"bit", "bit.bor", 0x4877b0, "r744::register_bit_library"},
+    {"bit", "bit.bsub", 0x48735c, "r744::register_bit_library"},
+    {"bit", "bit.bswap", 0x487af0, "r744::register_bit_library"},
+    {"bit", "bit.bxor", 0x4878c4, "r744::register_bit_library"},
+    {"bit", "bit.lshift", 0x487e38, "r744::register_bit_library"},
+    {"bit", "bit.rol", 0x487c08, "r744::register_bit_library"},
+    {"bit", "bit.ror", 0x487d20, "r744::register_bit_library"},
+    {"bit", "bit.rshift", 0x487f50, "r744::register_bit_library"},
+    {"bit", "bit.tobit", 0x488298, "r744::register_bit_library"},
+    {"bit", "bit.tohex", 0x488180, "r744::register_bit_library"},
+
+    {"cache", "cache.getinstancesbyclass", 0x4a2430, "r744::register_instance_library"},
+    {"cache", "cache.invalidate", 0x4a0d8c, "r744::register_instance_library"},
+    {"cache", "cache.iscached", 0x4a1010, "r744::register_instance_library"},
+    {"cache", "cache.replace", 0x4a0ea4, "r744::register_instance_library"},
+    {"cache", "cloneref", 0x4a1dd4, "r744::register_instance_library"},
+    {"cache", "clonereference", 0x4a1dd4, "r744::register_instance_library"},
+    {"cache", "compareinstances", 0x4a1cbc, "r744::register_instance_library"},
+    {"cache", "getinstancecache", 0x4a1ba4, "r744::register_instance_library"},
+    {"cache", "getinstancesbyclass", 0x4a2430, "r744::register_instance_library"},
+
+    {"closure", "checkclosure", 0x499188, "r744::register_closure_library"},
+    {"closure", "clonefunction", 0x498e40, "r744::register_closure_library"},
+    {"closure", "disassemble", 0x49cab0, "r744::compat::install"},
+    {"closure", "dumpbytecode", 0x49cbc8, "r744::compat::install"},
+    {"closure", "getfunctionbytecode", 0x49c998, "r744::compat::install"},
+    {"closure", "iscclosure", 0x498c10, "r744::register_closure_library"},
+    {"closure", "iscustomcclosure", 0x499070, "r744::register_closure_library"},
+    {"closure", "isexecutorclosure", 0x499188, "r744::register_closure_library"},
+    {"closure", "isexecutorfunction", 0x499188, "r744::register_closure_library"},
+    {"closure", "islclosure", 0x498d28, "r744::register_closure_library"},
+    {"closure", "isnewcclosure", 0x499070, "r744::register_closure_library"},
+    {"closure", "isourclosure", 0x499188, "r744::register_closure_library"},
+    {"closure", "newcclosure", 0x498af8, "r744::register_closure_library"},
+    {"closure", "newlclosure", 0x498f58, "r744::register_closure_library"},
+    {"closure", "replaceclosure", 0x4992a0, "r744::register_closure_library"},
+    {"closure", "runbytecode", 0x49cce0, "r744::compat::install"},
+
+    {"console", "rconsoleclear", 0x4d9cb0, "r744::register_console_library"},
+    {"console", "rconsolecreate", 0x4da110, "r744::register_console_library"},
+    {"console", "rconsoledestroy", 0x4da228, "r744::register_console_library"},
+    {"console", "rconsoleerr", 0x4d9b98, "r744::register_console_library"},
+    {"console", "rconsolehide", 0x4d9ee0, "r744::register_console_library"},
+    {"console", "rconsoleinfo", 0x4d9968, "r744::register_console_library"},
+    {"console", "rconsoleinput", 0x4db2d8, "r744::register_console_library"},
+    {"console", "rconsolename", 0x4d9dc8, "r744::register_console_library"},
+    {"console", "rconsoleprint", 0x4d9850, "r744::register_console_library"},
+    {"console", "rconsoleshow", 0x4d9ff8, "r744::register_console_library"},
+    {"console", "rconsolewarn", 0x4d9a80, "r744::register_console_library"},
+
+    {"crypt", "base64.base64_decode", 0x48b1c8, "r744::register_base64_library"},
+    {"crypt", "base64.base64_encode", 0x48b0b0, "r744::register_base64_library"},
+    {"crypt", "base64.base64decode", 0x48b1c8, "r744::register_base64_library"},
+    {"crypt", "base64.base64encode", 0x48b0b0, "r744::register_base64_library"},
+    {"crypt", "base64.decode", 0x48b1c8, "r744::register_base64_library"},
+    {"crypt", "base64.encode", 0x48b0b0, "r744::register_base64_library"},
+    {"crypt", "base64_decode", 0x48b1c8, "r744::register_base64_library"},
+    {"crypt", "base64_encode", 0x48b0b0, "r744::register_base64_library"},
+    {"crypt", "base64decode", 0x48b1c8, "r744::register_base64_library"},
+    {"crypt", "base64encode", 0x48b0b0, "r744::register_base64_library"},
+    {"crypt", "crypt.base64.base64_decode", 0x48b1c8, "r744::register_base64_library"},
+    {"crypt", "crypt.base64.base64_encode", 0x48b0b0, "r744::register_base64_library"},
+    {"crypt", "crypt.base64.base64decode", 0x48b1c8, "r744::register_base64_library"},
+    {"crypt", "crypt.base64.base64encode", 0x48b0b0, "r744::register_base64_library"},
+    {"crypt", "crypt.base64.decode", 0x48b1c8, "r744::register_base64_library"},
+    {"crypt", "crypt.base64.encode", 0x48b0b0, "r744::register_base64_library"},
+    {"crypt", "crypt.decrypt", 0x4ae5f4, "r744::register_crypt_library"},
+    {"crypt", "crypt.encrypt", 0x4ae4dc, "r744::register_crypt_library"},
+    {"crypt", "crypt.generatebytes", 0x4ae03c, "r744::register_crypt_library"},
+    {"crypt", "crypt.generatekey", 0x4ae3bc, "r744::register_crypt_library"},
+    {"crypt", "crypt.hash", 0x4ade0c, "r744::register_crypt_library"},
+    {"crypt", "crypt.hmac", 0x4adf24, "r744::register_crypt_library"},
+    {"crypt", "crypt.lz4compress", 0x4ae70c, "r744::register_crypt_library"},
+    {"crypt", "crypt.lz4decompress", 0x4ae824, "r744::register_crypt_library"},
+    {"crypt", "crypt.random", 0x4ae1fc, "r744::register_crypt_library"},
+    {"crypt", "getfunctionhash", 0x4ad968, "r744::register_crypt_library"},
+    {"crypt", "lz4compress", 0x4ae70c, "r744::register_crypt_library"},
+    {"crypt", "lz4decompress", 0x4ae824, "tail-B register_function"},
+
+    {"debug", "debug.getcallstack", 0x4b7d18, "r744::register_debug_library"},
+    {"debug", "debug.getconstant", 0x4b7e68, "r744::register_debug_library"},
+    {"debug", "debug.getconstants", 0x4b7fb8, "r744::register_debug_library"},
+    {"debug", "debug.getinfo", 0x4b7290, "r744::register_debug_library"},
+    {"debug", "debug.getproto", 0x4b84f8, "r744::register_debug_library"},
+    {"debug", "debug.getprotos", 0x4b8648, "r744::register_debug_library"},
+    {"debug", "debug.getregistry", 0x4b7a70, "r744::register_debug_library"},
+    {"debug", "debug.getstack", 0x4b8108, "r744::register_debug_library"},
+    {"debug", "debug.getupvalue", 0x4b73e0, "r744::register_debug_library"},
+    {"debug", "debug.getupvalues", 0x4b7530, "r744::register_debug_library"},
+    {"debug", "debug.info", 0x4b7680, "r744::register_debug_library"},
+    {"debug", "debug.isvalidlevel", 0x4b7bc8, "r744::register_debug_library"},
+    {"debug", "debug.setconstant", 0x4b7920, "r744::register_debug_library"},
+    {"debug", "debug.setinfo", 0x4b77d0, "r744::register_debug_library"},
+    {"debug", "debug.setstack", 0x4b83a8, "r744::register_debug_library"},
+    {"debug", "debug.setupvalue", 0x4b8258, "r744::register_debug_library"},
+    {"debug", "debug.traceback", 0x4b7140, "r744::register_debug_library"},
+    {"debug", "debug.validlevel", 0x4b7bc8, "r744::register_debug_library"},
+    {"debug", "filtergc", 0x4c5c24, "r744::compat::install"},
+    {"debug", "getconstant", 0x4b7e68, "r744::register_debug_library"},
+    {"debug", "getconstants", 0x4b7fb8, "r744::register_debug_library"},
+    {"debug", "getgc", 0x4b88b0, "r744::register_debug_library"},
+    {"debug", "getinfo", 0x4b7290, "r744::register_debug_library"},
+    {"debug", "getproto", 0x4b84f8, "r744::register_debug_library"},
+    {"debug", "getprotos", 0x4b8648, "r744::register_debug_library"},
+    {"debug", "getstack", 0x4b8108, "r744::register_debug_library"},
+    {"debug", "getupvalue", 0x4b73e0, "r744::register_debug_library"},
+    {"debug", "getupvalues", 0x4b7530, "r744::register_debug_library"},
+    {"debug", "setconstant", 0x4b7920, "r744::register_debug_library"},
+    {"debug", "setinfo", 0x4b77d0, "r744::register_debug_library"},
+    {"debug", "setname", 0x4b8798, "r744::register_debug_library"},
+    {"debug", "setstack", 0x4b83a8, "r744::register_debug_library"},
+    {"debug", "setupvalue", 0x4b8258, "r744::register_debug_library"},
+
+    {"drawing", "__getrendersteppedlist", 0x4e3700, "tail-B register_function"},
+    {"drawing", "cleardrawcache", 0x4d146c, "r744::install_drawing_library"},
+    {"drawing", "Drawing.clear", 0x4d146c, "r744::install_drawing_library"},
+    {"drawing", "Drawing.new", 0x4d1354, "r744::install_drawing_library"},
+    {"drawing", "DrawingObject.Remove", 0x4cfae0, "r744::"},
+    {"drawing", "getrender_step_list", 0x4e34a4, "r744::install_compat_library"},
+    {"drawing", "getrenderproperty", 0x4d1580, "r744::install_drawing_library"},
+    {"drawing", "getrendersteppedlist", 0x4e34a4, "r744::install_compat_library"},
+    {"drawing", "isrenderobj", 0x4d17ac, "r744::install_drawing_library"},
+    {"drawing", "setrenderproperty", 0x4d1698, "r744::install_drawing_library"},
+
+    {"env", "checkcaller", 0x4b486c, "r744::register_introspection_library"},
+    {"env", "clear_queue_on_teleport", 0x4e484c, "r744::install_compat_library"},
+    {"env", "clear_teleport_queue", 0x4e484c, "r744::install_compat_library"},
+    {"env", "clearqueueonteleport", 0x4e484c, "r744::install_compat_library"},
+    {"env", "clearteleportqueue", 0x4e484c, "r744::install_compat_library"},
+    {"env", "comparefunction", 0x4b440c, "r744::register_introspection_library"},
+    {"env", "comparefunctions", 0x4b440c, "r744::register_introspection_library"},
+    {"env", "get_current_actor", 0x4fafc4, "r744::engine_core::"},
+    {"env", "get_fps_cap", 0x4c7790, "r744::compat::install"},
+    {"env", "get_hidden_gui", 0x4c758c, "r744::compat::install"},
+    {"env", "get_hidden_ui", 0x4c758c, "r744::compat::install"},
+    {"env", "get_hwid", 0x4c686c, "r744::register_identity_library"},
+    {"env", "get_process_identifier", 0x4b40c8, "r744::register_introspection_library"},
+    {"env", "get_thread_identity", 0x4c6984, "r744::register_identity_library"},
+    {"env", "getallthreads", 0x4b42f4, "r744::register_introspection_library"},
+    {"env", "getexecutorname", 0x43f354, "r744::engine_core::install_library"},
+    {"env", "getexecutorversion", 0x4b3f68, "r744::register_introspection_library"},
+    {"env", "getfenv", 0x499700, "tail-B register_function"},
+    {"env", "getfpscap", 0x4c7790, "r744::compat::install"},
+    {"env", "getgenv", 0x43ef80, "r744::engine_core::install_library"},
+    {"env", "gethui", 0x4c758c, "r744::compat::install"},
+    {"env", "gethwid", 0x4c686c, "r744::register_identity_library"},
+    {"env", "getidentity", 0x4c6984, "r744::register_identity_library"},
+    {"env", "getmetafield", 0x4b4524, "r744::register_introspection_library"},
+    {"env", "getrawmetatable", 0x48be24, "r744::register_metatable_library"},
+    {"env", "getreg", 0x4b3e10, "r744::register_introspection_library"},
+    {"env", "getregistry", 0x4b3e10, "r744::register_introspection_library"},
+    {"env", "getrenv", 0x43f170, "r744::engine_core::install_library"},
+    {"env", "gettenv", 0x4b4a98, "tail-B register_function"},
+    {"env", "getthreadcontext", 0x4c6984, "r744::register_identity_library"},
+    {"env", "getthreadidentity", 0x4c6984, "r744::register_identity_library"},
+    {"env", "getthreads", 0x4b41dc, "r744::register_introspection_library"},
+    {"env", "hasmetafield", 0x4b463c, "r744::register_introspection_library"},
+    {"env", "hasmetatable", 0x4b4754, "r744::register_introspection_library"},
+    {"env", "identifyexecutor", 0x43f354, "r744::engine_core::install_library"},
+    {"env", "is_our_thread", 0x4b4980, "r744::register_introspection_library"},
+    {"env", "isexecutorthread", 0x4b4980, "r744::register_introspection_library"},
+    {"env", "isourthread", 0x4b4980, "r744::register_introspection_library"},
+    {"env", "isreadonly", 0x48c168, "r744::register_metatable_library"},
+    {"env", "iswritable", 0x48c640, "r744::register_metatable_library"},
+    {"env", "iswriteable", 0x48c640, "r744::register_metatable_library"},
+    {"env", "loadstring", 0x43f4f0, "engine_core::install_library (resumable)"},
+    {"env", "make_readonly", 0x48c460, "r744::register_metatable_library"},
+    {"env", "make_writable", 0x48c280, "r744::register_metatable_library"},
+    {"env", "make_writeable", 0x48c280, "r744::register_metatable_library"},
+    {"env", "makereadonly", 0x48c460, "r744::register_metatable_library"},
+    {"env", "makewritable", 0x48c280, "r744::register_metatable_library"},
+    {"env", "makewriteable", 0x48c280, "r744::register_metatable_library"},
+    {"env", "queue_on_teleport", 0x4e4734, "r744::install_compat_library"},
+    {"env", "queueonteleport", 0x4e4734, "r744::install_compat_library"},
+    {"env", "queueteleport", 0x4e4734, "r744::install_compat_library"},
+    {"env", "set_fps_cap", 0x4c78e8, "r744::compat::install"},
+    {"env", "set_thread_identity", 0, "tail-B register_function"},
+    {"env", "setfpscap", 0x4c78e8, "r744::compat::install"},
+    {"env", "setidentity", 0x4c6a98, "r744::register_identity_library"},
+    {"env", "setrawmetatable", 0x48bf3c, "r744::register_metatable_library"},
+    {"env", "setreadonly", 0x48c054, "r744::register_metatable_library"},
+    {"env", "setthreadcontext", 0x4c6a98, "r744::register_identity_library"},
+    {"env", "setthreadidentity", 0x4c6a98, "r744::register_identity_library"},
+
+    {"filesystem", "appendfile", 0x4a4c74, "r744::register_filesystem_library"},
+    {"filesystem", "appendfileasync", 0x4ab778, "r744::register_service_library"},
+    {"filesystem", "delfile", 0x4a51ec, "r744::register_filesystem_library"},
+    {"filesystem", "delfolder", 0x4a5304, "r744::register_filesystem_library"},
+    {"filesystem", "dofile", 0x4a7d48, "r744::register_filesystem_library"},
+    {"filesystem", "FileItem.Append", 0, "file_items file_methods @0x7ef448"},
+    {"filesystem", "FileItem.Delete", 0, "file_items item_methods @0x7ef3e8"},
+    {"filesystem", "FileItem.GetName", 0, "file_items item_methods @0x7ef3e8"},
+    {"filesystem", "FileItem.IsFile", 0, "file_items item_methods @0x7ef3e8"},
+    {"filesystem", "FileItem.IsFolder", 0, "file_items item_methods @0x7ef3e8"},
+    {"filesystem", "FileItem.Read", 0, "file_items file_methods @0x7ef448"},
+    {"filesystem", "FileItem.Write", 0, "file_items file_methods @0x7ef448"},
+    {"filesystem", "FolderItem.List", 0, "file_items folder_methods @0x7ef428"},
+    {"filesystem", "FolderItem.MakeFolder", 0, "file_items folder_methods @0x7ef428"},
+    {"filesystem", "getcustomasset", 0x4a7c30, "r744::register_filesystem_library"},
+    {"filesystem", "isfile", 0x4a4ea4, "r744::register_filesystem_library"},
+    {"filesystem", "isfolder", 0x4a4fbc, "r744::register_filesystem_library"},
+    {"filesystem", "listfiles", 0x4a4d8c, "r744::register_filesystem_library"},
+    {"filesystem", "loadfile", 0x4a541c, "r744::register_filesystem_library"},
+    {"filesystem", "loadfileasync", 0x4ab890, "r744::register_service_library"},
+    {"filesystem", "makefolder", 0x4a50d4, "r744::register_filesystem_library"},
+    {"filesystem", "openfiledialog", 0x55f81c, "r744::install_native_dialogs"},
+    {"filesystem", "openfilesdialog", 0x55f934, "r744::install_native_dialogs"},
+    {"filesystem", "openfolderdialog", 0x55fa4c, "r744::install_native_dialogs"},
+    {"filesystem", "readfile", 0x4a4a44, "r744::register_filesystem_library"},
+    {"filesystem", "readfileasync", 0x4ab548, "r744::register_service_library"},
+    {"filesystem", "savefiledialog", 0x55fb64, "r744::install_native_dialogs"},
+    {"filesystem", "writefile", 0x4a4b5c, "r744::register_filesystem_library"},
+    {"filesystem", "writefileasync", 0x4ab660, "r744::register_service_library"},
+
+    {"hooks", "gethook", 0x4994d0, "r744::register_closure_library"},
+    {"hooks", "getnamecallmethod", 0x48c870, "r744::register_metatable_library"},
+    {"hooks", "hookfunc", 0x4992a0, "r744::register_closure_library"},
+    {"hooks", "hookfunction", 0x4992a0, "r744::register_closure_library"},
+    {"hooks", "hookmetamethod", 0x48c758, "r744::register_metatable_library"},
+    {"hooks", "hookproto", 0x49b0e4, "r744::register_closure_library"},
+    {"hooks", "isfunctionhooked", 0x4995e8, "r744::register_closure_library"},
+    {"hooks", "isprotohooked", 0x49b314, "r744::register_closure_library"},
+    {"hooks", "restorefunc", 0x4993b8, "r744::register_closure_library"},
+    {"hooks", "restorefunction", 0x4993b8, "r744::register_closure_library"},
+    {"hooks", "restoreproto", 0x49b1fc, "r744::register_closure_library"},
+    {"hooks", "setnamecallmethod", 0x48c9c0, "tail-B register_function"},
+
+    {"http", "http.request", 0x4a8f48, "http_table_functions Entry[1] @0x7ee4b8"},
+    {"http", "http_request", 0x4a8f48, "r744::register_service_library"},
+    {"http", "HttpGet", 0x4a8488, "r744::register_service_library"},
+    {"http", "httpget", 0x4a8488, "r744::register_service_library"},
+    {"http", "HttpPost", 0x4a85a0, "r744::"},
+    {"http", "request", 0x4a8f48, "r744::register_service_library"},
+
+    {"input", "isgameactive", 0, "tail-B register_function"},
+    {"input", "isrbxactive", 0x4d3fa4, "r744::register_input_library"},
+    {"input", "iswindowactive", 0x4d3fa4, "r744::register_input_library"},
+    {"input", "keyclick", 0x4d325c, "r744::register_input_library"},
+    {"input", "keypress", 0x4d302c, "r744::register_input_library"},
+    {"input", "keyrelease", 0x4d3144, "r744::register_input_library"},
+    {"input", "keytap", 0x4d325c, "r744::register_input_library"},
+    {"input", "mouse1click", 0x4d36d0, "r744::register_input_library"},
+    {"input", "mouse1press", 0x4d3374, "r744::register_input_library"},
+    {"input", "mouse1release", 0x4d3534, "r744::register_input_library"},
+    {"input", "mouse2click", 0x4d3b44, "r744::register_input_library"},
+    {"input", "mouse2press", 0x4d37e8, "r744::register_input_library"},
+    {"input", "mouse2release", 0x4d39a8, "r744::register_input_library"},
+    {"input", "mousemoveabs", 0x4d3c5c, "r744::register_input_library"},
+    {"input", "mousemoverel", 0x4d3d74, "r744::register_input_library"},
+    {"input", "mousescroll", 0x4d3e8c, "r744::register_input_library"},
+
+    {"instance", "dumpstring", 0x464010, "r744::register_script_library"},
+    {"instance", "get_instances", 0x4a1eec, "r744::register_instance_library"},
+    {"instance", "get_modules", 0x4a2308, "r744::register_instance_library"},
+    {"instance", "get_nil_instances", 0x4a2014, "r744::register_instance_library"},
+    {"instance", "get_scripts", 0x4a213c, "r744::register_instance_library"},
+    {"instance", "getcallingscript", 0x4639b8, "r744::register_script_library"},
+    {"instance", "getinstances", 0x4a1eec, "r744::register_instance_library"},
+    {"instance", "getloadedmodules", 0x463d70, "r744::register_script_library"},
+    {"instance", "getmenv", 0x463c20, "r744::register_script_library"},
+    {"instance", "getmodules", 0x4a2308, "r744::register_instance_library"},
+    {"instance", "getnilinstances", 0x4a2014, "r744::register_instance_library"},
+    {"instance", "getrunningscripts", 0x463ec0, "r744::register_script_library"},
+    {"instance", "getscriptbytecode", 0x464010, "r744::register_script_library"},
+    {"instance", "getscriptclosure", 0x464160, "r744::register_script_library"},
+    {"instance", "getscriptfromthread", 0x4638a0, "r744::register_script_library"},
+    {"instance", "getscriptfunction", 0x464160, "r744::register_script_library"},
+    {"instance", "getscripts", 0x4a213c, "r744::register_instance_library"},
+    {"instance", "getscriptthread", 0x463ad0, "r744::register_script_library"},
+    {"instance", "getsenv", 0x463c20, "r744::register_script_library"},
+
+    {"misc", "getclipboard", 0x4d8394, "r744::install_compat_library"},
+    {"misc", "messagebox", 0x4e5ad4, "r744::install_compat_library"},
+    {"misc", "require", 0x440db4, "r744::install_require_wrapper"},
+    {"misc", "saveinstance", 0x4dde24, "r744::install_compat_library"},
+    {"misc", "setclipboard", 0x4d827c, "r744::install_compat_library"},
+    {"misc", "setrbxclipboard", 0x4d827c, "r744::install_compat_library"},
+    {"misc", "toclipboard", 0x4d827c, "r744::install_compat_library"},
+
+    {"reflection", "get_callback_member", 0x56e8a8, "r744::register_reflection_library"},
+    {"reflection", "get_callback_value", 0x56e8a8, "r744::register_reflection_library"},
+    {"reflection", "get_hidden_prop", 0x56ec98, "r744::register_reflection_library"},
+    {"reflection", "get_hidden_properties", 0x56ede8, "r744::register_reflection_library"},
+    {"reflection", "get_hidden_property", 0x56ec98, "r744::register_reflection_library"},
+    {"reflection", "get_properties", 0x56eb48, "r744::register_reflection_library"},
+    {"reflection", "getcallbackmember", 0x56e8a8, "r744::register_reflection_library"},
+    {"reflection", "getcallbackvalue", 0x56e8a8, "r744::register_reflection_library"},
+    {"reflection", "gethiddenprop", 0x56ec98, "r744::register_reflection_library"},
+    {"reflection", "gethiddenproperties", 0x56ede8, "r744::register_reflection_library"},
+    {"reflection", "gethiddenproperty", 0x56ec98, "r744::register_reflection_library"},
+    {"reflection", "getproperties", 0x56eb48, "r744::register_reflection_library"},
+    {"reflection", "is_scriptable", 0x56e608, "r744::register_reflection_library"},
+    {"reflection", "isscriptable", 0x56e608, "r744::register_reflection_library"},
+    {"reflection", "set_callback_member", 0x56e9f8, "r744::register_reflection_library"},
+    {"reflection", "set_callback_value", 0x56e9f8, "r744::register_reflection_library"},
+    {"reflection", "set_hidden_prop", 0x56ef38, "r744::register_reflection_library"},
+    {"reflection", "set_hidden_property", 0x56ef38, "r744::register_reflection_library"},
+    {"reflection", "set_scriptable", 0x56e758, "r744::register_reflection_library"},
+    {"reflection", "setcallbackmember", 0x56e9f8, "r744::register_reflection_library"},
+    {"reflection", "setcallbackvalue", 0x56e9f8, "r744::register_reflection_library"},
+    {"reflection", "sethiddenprop", 0x56ef38, "r744::register_reflection_library"},
+    {"reflection", "sethiddenproperty", 0x56ef38, "r744::register_reflection_library"},
+    {"reflection", "setscriptable", 0x56e758, "r744::register_reflection_library"},
+
+    {"regex", "Regex.Escape", 0x4b3b28, "r744::register_regex_library"},
+    {"regex", "Regex.new", 0x4b14b8, "r744::register_regex_library"},
+    {"regex", "RegexObject.Match", 0, "regex object metatable"},
+    {"regex", "RegexObject.MatchMany", 0, "regex object metatable"},
+    {"regex", "RegexObject.Replace", 0, "regex object metatable"},
+
+    {"signal", "can_signal_replicate", 0x51e05c, "r744::compat::install"},
+    {"signal", "cansignalreplicate", 0x51e05c, "r744::compat::install"},
+    {"signal", "Connection.Defer", 0x53090c, "r744::push_signal_connections"},
+    {"signal", "Connection.Disable", 0x530e54, "r744::push_signal_connections"},
+    {"signal", "Connection.Disconnect", 0x530d3c, "r744::push_signal_connections"},
+    {"signal", "Connection.Enable", 0x530f6c, "r744::push_signal_connections"},
+    {"signal", "Connection.Fire", 0x52e990, "r744::push_signal_connections"},
+    {"signal", "fire_signal", 0x5318f0, "r744::compat::install"},
+    {"signal", "fireclickdetector", 0x531a40, "r744::compat::install"},
+    {"signal", "fireproximityprompt", 0x531b58, "r744::compat::install"},
+    {"signal", "firesignal", 0x5318f0, "r744::compat::install"},
+    {"signal", "firetouchinterest", 0x531c70, "r744::compat::install"},
+    {"signal", "get_connection", 0x5262fc, "r744::install_compat_library"},
+    {"signal", "get_signal_arguments", 0x526414, "r744::install_compat_library"},
+    {"signal", "get_signal_arguments_info", 0x52652c, "r744::install_compat_library"},
+    {"signal", "get_signal_cons", 0x531720, "r744::compat::install"},
+    {"signal", "get_signal_whitelist", 0x526644, "r744::install_compat_library"},
+    {"signal", "getconnection", 0x5262fc, "r744::install_compat_library"},
+    {"signal", "getconnections", 0x531720, "r744::compat::install"},
+    {"signal", "getsignalarguments", 0x526414, "r744::install_compat_library"},
+    {"signal", "getsignalargumentsinfo", 0x52652c, "r744::install_compat_library"},
+    {"signal", "getsignalwhitelist", 0x526644, "r744::install_compat_library"},
+    {"signal", "replicate_signal", 0x51df44, "r744::compat::install"},
+    {"signal", "replicatesignal", 0x51df44, "r744::compat::install"},
+    {"signal", "Signal.new", 0x5201b4, "r744::register_signal_library"},
+    {"signal", "SignalObject.Connect", 0x522c78, "r744::register_signal_library"},
+    {"signal", "SignalObject.Destroy", 0x522fc8, "r744::register_signal_library"},
+    {"signal", "SignalObject.DisconnectAll", 0x522fc8, "r744::register_signal_library"},
+    {"signal", "SignalObject.Fire", 0x5230e0, "r744::register_signal_library"},
+    {"signal", "SignalObject.Once", 0x522d94, "r744::register_signal_library"},
+    {"signal", "SignalObject.Wait", 0x522eb0, "r744::register_signal_library"},
+
+    {"websocket", "WebSocket.connect", 0x50b808, "r744::register_websocket_library"},
+    {"websocket", "WebSocket.Connect", 0x50b808, "r744::register_websocket_library"},
+    {"websocket", "websocket.connect", 0x50b808, "alias of WebSocket table"},
+    {"websocket", "websocket.Connect", 0x50b808, "alias of WebSocket table"},
+    {"websocket", "WebSocketObject.Close", 0x50bc40, "r744::push_socket_result"},
+    {"websocket", "WebSocketObject.close", 0x50bc40, "r744::push_socket_result"},
+    {"websocket", "WebSocketObject.Send", 0x50bb28, "r744::push_socket_result"},
+    {"websocket", "WebSocketObject.send", 0x50bb28, "r744::push_socket_result"},
+};
+
+inline constexpr std::size_t kFunctionCount =
+    sizeof(kFunctions) / sizeof(kFunctions[0]);
+static_assert(kFunctionCount == 383, "inventory drifted from native-functions.txt");
+
+std::size_t registration_count() { return kFunctionCount; }
+
+bool registration_matches_executor() {
+    std::span<const executor::Registration> registrations =
+        executor::registrations();
+    if (registrations.size() != kFunctionCount) return false;
+    std::unordered_set<std::string_view> names;
+    names.reserve(kFunctionCount * 2);
+    for (const FunctionEntry& entry : kFunctions)
+        names.insert(entry.qualified_name);
+    for (const executor::Registration& registration : registrations) {
+        if (!names.count(registration.qualified_name)) return false;
+    }
+    return true;
+}
+
+}
+// decompilation: kame_v1
