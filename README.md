@@ -2,6 +2,8 @@
 
 Decompiled by kame_v1.
 
+I'm pretty sure this is the only executor that can let u join pc servers on mm2.
+
 Fully decompiled: all 4 dex files decompiled to Java, the native `libruntime744.so` runtime decompiled function by function (2,247 / 2,247 functions), and the resources and AndroidManifest decoded. Only the Eclipse parts are kept here, cleaned up so the source is actually readable.
 
 ## Layout
